@@ -139,10 +139,6 @@ python3 run_cve2stix.py \
 * [NVD CVE Overview](https://nvd.nist.gov/vuln)
 * [NVD CVE API](https://nvd.nist.gov/developers/vulnerabilities)
 
-## Support
-
-[Minimal support provided via the DOGESEC community](https://community.dogesec.com/).
-
 ## License
 
 [Apache 2.0](/LICENSE).
