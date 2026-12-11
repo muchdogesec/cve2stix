@@ -327,6 +327,35 @@ def test_from_dict_creates_cve(example_cve, source_identity):
             assert rel in cve_obj.relationships
 
 
+@pytest.mark.parametrize("source_identifier", ["unmapped-source@example.test", None])
+def test_parse_cve_batch_keeps_unmapped_sources(example_cve, source_identity, source_identifier):
+    known_identity = parse_stix(source_identity)
+    known = example_cve["cve"]
+    unknown = dict(known, id="CVE-2026-123456")
+    if source_identifier is None:
+        del unknown["sourceIdentifier"]
+    else:
+        unknown["sourceIdentifier"] = source_identifier
+    config = MagicMock()
+    with (
+        patch.object(cve_module, "fetch_source_map", return_value={known["sourceIdentifier"]: known_identity}),
+        patch.object(cve_module, "parse_cve_indicator", return_value=None),
+        patch("cve2stix.cpe_match.parse_cpe_matches", return_value=([], [], [], [])),
+    ):
+        cve_module.parse_cve_api_response({"vulnerabilities": [unknown, known]}, config)
+        first_objects, second_objects = [entry.args[0] for entry in config.store.add_all.call_args_list]
+        vulnerability, identity = first_objects
+        assert second_objects[1] == known_identity
+        assert vulnerability.name == unknown["id"]
+        assert vulnerability.created_by_ref == identity.id
+        assert identity.name == "Unmapped NVD source"
+        assert identity.identity_class == "unknown"
+        assert identity.serialize() == cve_module.CVE.from_dict(unknown).source.serialize()
+        external_ids = [ref.external_id for ref in identity.get("external_references", [])]
+        assert external_ids == ([source_identifier] if source_identifier else [])
+        config.store.end_chunk.assert_called_once()
+
+
 def test_cve_objects(source_identity):
     cve_obj = cve_module.CVE(
         cve_module.Vulnerability(name="vuln"), source=source_identity

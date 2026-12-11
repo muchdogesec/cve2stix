@@ -52,7 +52,11 @@ class CVE:
     @classmethod
     def from_dict(cls, cve_data) -> "CVE":
         cve_data = cve_data.get("cve", cve_data)
-        identity = cls.source_map.get(cve_data["sourceIdentifier"])
+        source_identifier = cve_data.get("sourceIdentifier")
+        identity = cls.source_map.get(source_identifier)
+        if identity is None:
+            logger.warning("CVE %s has no matching NVD source identity", cve_data["id"])
+            identity = unmapped_source_identity(source_identifier)
         vulnerability = cls.parse_cve_vulnerability(cve_data, identity.id)
         cve = CVE(vulnerability=vulnerability, source=identity)
         indicator = parse_cve_indicator(cve_data, vulnerability)
@@ -260,6 +264,25 @@ def fetch_source_map():
         callback=parse,
     )
     return sources
+
+
+def unmapped_source_identity(source_identifier):
+    """Retain NVD provenance while its source catalog cannot resolve the identifier."""
+    generator = config.CVE2STIX_IDENTITY_OBJECT
+    source_key = f"nvd-unmapped-source:{source_identifier or ''}"
+    refs = []
+    if source_identifier:
+        refs.append(dict(source_name="sourceIdentifier", external_id=source_identifier))
+    return Identity(
+        id=f"identity--{uuid.uuid5(config.namespace, source_key)}",
+        name="Unmapped NVD source",
+        identity_class="unknown",
+        created_by_ref=generator["id"],
+        created=generator["created"],
+        modified=generator["created"],
+        object_marking_refs=config.marking_refs,
+        external_references=refs,
+    )
 
 
 def parse_cna(source):
