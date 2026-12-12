@@ -11,6 +11,10 @@ on:
           description: '(default: yesterday) date to process [YYYY-MM-DD]'
           required: false
           type: string
+        create_only:
+          description: 'Recover a missing day without modifying existing objects'
+          default: false
+          type: boolean
 
     schedule:
       - cron: "5 11 * * *"  # 11:05 everyday. GitHub actions run at UTC, but NVD work to West Coast USA time. Thus, ensures update is carried out after US day ends.
@@ -69,6 +73,7 @@ jobs:
                 NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
                 REDIS_HOST: 127.0.0.1
                 DAY_TO_PROCESS: ${{ inputs.date }}
+                CREATE_ONLY: ${{ inputs.create_only }}
               run: |
                 set -e
                 if [[ -z "$NVD_API_KEY" ]]; then
@@ -77,4 +82,8 @@ jobs:
 
                 source cve2stix_helper-venv/bin/activate
 
-                python daily_uploader.py fetch
+                args=()
+                if [[ "$CREATE_ONLY" == true ]]; then
+                    args+=(--create-only)
+                fi
+                python daily_uploader.py fetch "${args[@]}"
