@@ -10,6 +10,7 @@ import boto3
 from cve2stix.celery import start_celery
 from cve2stix.config import FilterMode, Config
 from cve2stix.main import main as download_bundle
+from cve2stix.replay import publish_missing_export, require_missing_manifest
 
 
 summary_file = open(
@@ -92,13 +93,7 @@ def upload(directory, s3_prefix, result):
     return exit_code
 
 
-def fetch():
-    print("::group::Start Celery")
-    celery_process = start_celery("cve2stix.celery")
-    print("::endgroup::")
-
-    print("::group::Download Bundle from NVD")
-
+def fetch(*, create_only=False):
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
 
     if os.getenv("DAY_TO_PROCESS"):
@@ -119,6 +114,16 @@ def fetch():
         f"/cves-{day_to_process.strftime('%Y%m%d')}"
     )
 
+    if create_only:
+        if not os.getenv("DAY_TO_PROCESS") or day_to_process.date() > yesterday.date():
+            raise ValueError("Create-only export requires an explicit completed UTC day")
+        require_missing_manifest(boto_client, bucket_name, s3_prefix)
+
+    print("::group::Start Celery")
+    celery_process = start_celery("cve2stix.celery")
+    print("::endgroup::")
+
+    print("::group::Download Bundle from NVD")
     logging.info("downloading bundle for %s", dstr)
 
     try:
@@ -147,6 +152,10 @@ def fetch():
     print("::endgroup::")
 
     try:
+        if create_only:
+            count = publish_missing_export(boto_client, bucket_name, s3_prefix, result["path"])
+            print(f"Published {count} bundles to {s3_prefix}/", file=summary_file)
+            return 0
         return upload(result["path"], s3_prefix, result)
     finally:
         celery_process.kill()
@@ -174,6 +183,8 @@ if __name__ == "__main__":
         help="Day to process (YYYY-MM-DD). Defaults to yesterday.",
     )
 
+    fetch_parser.add_argument("--create-only", action="store_true", help="Publish a missing export without replacing objects")
+
     upload_parser = subparsers.add_parser(
         "upload",
         help="Upload an existing bundle directory to S3",
@@ -198,7 +209,7 @@ if __name__ == "__main__":
     if args.command == "fetch":
         if args.day:
             os.environ["DAY_TO_PROCESS"] = args.day
-        raise SystemExit(fetch())
+        raise SystemExit(fetch(create_only=args.create_only))
 
     elif args.command == "upload":
         raise SystemExit(upload(args.directory, args.s3_prefix, parse_meta(args.directory)))

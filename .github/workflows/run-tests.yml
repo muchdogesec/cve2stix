@@ -31,7 +31,7 @@ jobs:
       - name: Unit tests
         id: unit_tests
         run: |
-          pip install -r requirements.txt pytest pytest-cov
+          pip install -r requirements.txt boto3==1.35.99 pytest pytest-cov
           export PYTHONPATH=.
           pytest --cov --cov-branch --cov-report=xml --junitxml=junit.xml -o junit_family=legacy tests/ -v
 
