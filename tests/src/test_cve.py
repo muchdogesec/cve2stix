@@ -659,3 +659,21 @@ def test_fetch_source_map_online(source_identity):
     source_map = cve_module.fetch_source_map()
     source1 = source_map["cna@vuldb.com"]
     assert source1["id"] == source_identity["id"]
+
+
+def test_source_catalogue_stops_at_empty_tail(monkeypatch):
+    def pages(*args, **kwargs):
+        for identifier in ("first", "second"):
+            yield {"resultsPerPage": 1, "sources": [{"sourceIdentifiers": [identifier]}]}
+        yield {"startIndex": 546, "totalResults": 547, "resultsPerPage": 0, "sources": []}
+        pytest.fail("requested another page after zero progress")
+
+    monkeypatch.setattr(cve_module, "fetch_nvd_api", pages)
+    monkeypatch.setattr(cve_module, "parse_cna", lambda source: source["sourceIdentifiers"][0])
+    assert cve_module.fetch_source_map() == {"first": "first", "second": "second"}
+
+
+def test_empty_source_catalogue_fails(monkeypatch):
+    monkeypatch.setattr(cve_module, "fetch_nvd_api", lambda *a, **kw: [{"resultsPerPage": 0, "sources": []}])
+    with pytest.raises(ValueError, match="empty source catalogue"):
+        cve_module.fetch_source_map()
