@@ -18,7 +18,7 @@ from functools import lru_cache
 from .config import DEFAULT_CONFIG as config
 from stix2 import Identity
 
-from cve2stix.utils import fetch_url
+from arango_cve_processor.tools.nvd import fetch_nvd_api
 from .config import DEFAULT_CONFIG as config, Config
 from stix2extensions import VulnerabilityOpenCTIPropertiesExtension, VulnerabilityScoringExtension
 
@@ -252,17 +252,23 @@ def parse_cve_api_response(cve_content, config: Config) -> List[CVE]:
 def fetch_source_map():
     sources: dict[str, Identity] = {}
 
-    def parse(response, *args):
-        for source in response.get("sources", []):
+    # NVD can report a larger total than its available source catalogue.
+    # The paginator advances by resultsPerPage, so a zero page would repeat.
+    for response in fetch_nvd_api(
+        config.SOURCE_IDENTIFIERS_URL,
+        query={"resultsPerPage": config.results_per_page},
+        api_key=config.nvd_api_key,
+    ):
+        if response["resultsPerPage"] == 0 and not response["sources"]:
+            if not sources:
+                raise ValueError("NVD returned an empty source catalogue")
+            logger.warning("NVD source catalogue ended early at index %s", response.get("startIndex"))
+            break
+        for source in response["sources"]:
             parsed_source = parse_cna(source)
             for identifier in source["sourceIdentifiers"]:
                 sources[identifier] = parsed_source
 
-    fetch_url(
-        url=config.SOURCE_IDENTIFIERS_URL,
-        config=config,
-        callback=parse,
-    )
     return sources
 
 
