@@ -18,7 +18,7 @@ from functools import lru_cache
 from .config import DEFAULT_CONFIG as config
 from stix2 import Identity
 
-from arango_cve_processor.tools.nvd import fetch_nvd_api
+from .nvd import fetch_nvd_api
 from .config import DEFAULT_CONFIG as config, Config
 from stix2extensions import VulnerabilityOpenCTIPropertiesExtension, VulnerabilityScoringExtension
 

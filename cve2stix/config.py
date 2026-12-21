@@ -17,7 +17,7 @@ load_dotenv()
 @lru_cache
 def load_file_from_url(url):
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=(10, 30))
         response.raise_for_status()  # Raise an HTTPError for bad responses
         return response.text
     except requests.exceptions.RequestException as e:
@@ -63,6 +63,7 @@ class Config:
     )
     filename: str = "cves"
     store_in_filestore: bool = True
+    verify_daily: bool = False
     disable_parsing: bool = False
     cve_id: str = ""
     cve_cvssV3_severity: str = ""

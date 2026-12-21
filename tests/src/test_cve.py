@@ -677,3 +677,24 @@ def test_empty_source_catalogue_fails(monkeypatch):
     monkeypatch.setattr(cve_module, "fetch_nvd_api", lambda *a, **kw: [{"resultsPerPage": 0, "sources": []}])
     with pytest.raises(ValueError, match="empty source catalogue"):
         cve_module.fetch_source_map()
+
+
+def test_daily_window_round_trip(config, example_cve, source_identity):
+    from pathlib import Path
+    from cve2stix.main import main
+    from cve2stix.replay import validate_export
+
+    start = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    end = start.replace(hour=23, minute=59, second=59, microsecond=999000)
+    config.verify_daily = True
+    row = example_cve["cve"]
+    with (
+        patch("cve2stix.utils.fetch_nvd_api", return_value=[{"vulnerabilities": [example_cve]}]) as fetch,
+        patch.object(cve_module, "fetch_source_map", return_value={row["sourceIdentifier"]: parse_stix(source_identity)}),
+        patch.object(cve_module, "parse_cve_indicator", return_value=None),
+    ):
+        result = main(start, end, config=config)
+    assert "23%3A59%3A59.999Z" in fetch.call_args.args[0]
+    assert result["expected_ids"] == [row["id"]]
+    directory = Path(result["path"])
+    validate_export(directory, orjson.loads((directory / "meta.json").read_bytes()), result["expected_ids"])

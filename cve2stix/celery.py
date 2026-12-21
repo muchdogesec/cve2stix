@@ -31,7 +31,9 @@ def cve_syncing_task(start, end, config):
 
     config.pop("store", None)
     config = Config(**config)
-    fetch_data(start, end, config)
+    pages = fetch_data(start, end, config)
+    if config.verify_daily:
+        return [row["cve"]["id"] for page in pages for row in page["vulnerabilities"]]
 
 
 @app.task()
@@ -42,9 +44,12 @@ def preparing_results(task_results, config, filename=None):
         config.file_system, config.chunk_per_part
     )
     # Always writes a directory with meta.json, even when there is no output.
-    return store_cve_in_bundle(
+    result = store_cve_in_bundle(
         config.stix2_bundles_folder, config.store, filename, config
     )
+    if config.verify_daily:
+        result["expected_ids"] = [item for ids in task_results for item in ids]
+    return result
 
 
 def check_online_status(app: Celery = app):

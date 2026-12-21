@@ -17,6 +17,8 @@ from stix2.serialization import serialize as stix_serialize
 
 
 def get_date_string_nvd_format(date):
+    if date.microsecond:
+        return date.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     return date.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

@@ -10,7 +10,7 @@ import boto3
 from cve2stix.celery import start_celery
 from cve2stix.config import FilterMode, Config
 from cve2stix.main import main as download_bundle
-from cve2stix.replay import publish_missing_export, require_missing_manifest
+from cve2stix.replay import check_published_export, publish_export, require_missing_manifest
 
 
 summary_file = open(
@@ -31,69 +31,16 @@ summary_file.write(f"- S3 Bucket: {bucket_name}\n")
 summary_file.write(f"- S3 Endpoint: {os.getenv('S3_ENDPOINT_URL')}\n")
 
 
-def upload_file_to_s3(filepath, s3_path):
-    logging.info("uploading to %s", s3_path)
-    with open(filepath, "rb") as f:
-        boto_client.upload_fileobj(f, bucket_name, s3_path)
+def upload(directory, s3_prefix, result, *, create_only=False):
+    count = publish_export(
+        boto_client, bucket_name, s3_prefix, directory,
+        create_only=create_only, expected_ids=result.get("expected_ids"),
+    )
+    print(f"Published {count} verified bundles to {s3_prefix}/", file=summary_file)
+    return 0
 
 
-def clean_prefix(prefix):
-    paginator = boto_client.get_paginator("list_objects_v2")
-
-    for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
-        contents = page.get("Contents", [])
-        if not contents:
-            continue
-
-        # Delete in batches of up to 1000
-        for i in range(0, len(contents), 1000):
-            boto_client.delete_objects(
-                Bucket=bucket_name,
-                Delete={
-                    "Objects": [
-                        {"Key": obj["Key"]}
-                        for obj in contents[i:i + 1000]
-                    ]
-                },
-            )
-
-
-def upload(directory, s3_prefix, result):
-    print("::group::Upload bundle to s3")
-
-    uploaded = []
-
-    clean_prefix(s3_prefix)
-
-    for file in sorted(Path(directory).iterdir()):
-        dest = f"{s3_prefix}/{file.name}"
-        upload_file_to_s3(str(file), dest)
-        uploaded.append(dest)
-        print(
-            f"✅ uploaded `{file.name}`",
-            file=summary_file,
-        )
-
-    logging.info("uploaded %d files to %s/", len(uploaded), s3_prefix)
-
-    exit_code = 0
-    if result["total_objects"] == 0:
-        print(
-            f"❌ Empty range (meta only) uploaded to `{s3_prefix}/`",
-            file=summary_file,
-        )
-        exit_code = 19
-    else:
-        print(
-            f"✅ {len(result['bundles'])} bundles uploaded to `{s3_prefix}/`",
-            file=summary_file,
-        )
-
-    print("::endgroup::")
-    return exit_code
-
-
-def fetch(*, create_only=False):
+def fetch(*, create_only=False, skip_existing=False):
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
 
     if os.getenv("DAY_TO_PROCESS"):
@@ -114,10 +61,17 @@ def fetch(*, create_only=False):
         f"/cves-{day_to_process.strftime('%Y%m%d')}"
     )
 
-    if create_only:
-        if not os.getenv("DAY_TO_PROCESS") or day_to_process.date() > yesterday.date():
-            raise ValueError("Create-only export requires an explicit completed UTC day")
-        require_missing_manifest(boto_client, bucket_name, s3_prefix)
+    if day_to_process.date() > yesterday.date():
+        raise ValueError("Daily exports require a completed UTC day")
+    if create_only or skip_existing:
+        try:
+            require_missing_manifest(boto_client, bucket_name, s3_prefix)
+        except FileExistsError:
+            if skip_existing:
+                check_published_export(boto_client, bucket_name, s3_prefix)
+                print(f"Already published: {dstr}", file=summary_file)
+                return 0
+            raise
 
     print("::group::Start Celery")
     celery_process = start_celery("cve2stix.celery")
@@ -127,15 +81,18 @@ def fetch(*, create_only=False):
     logging.info("downloading bundle for %s", dstr)
 
     try:
+        start = datetime.fromisoformat(dstr).replace(tzinfo=timezone.utc)
+        end = start + timedelta(days=1) - timedelta(milliseconds=1)
         cfg = Config(
+            verify_daily=True,
+            start_date=start.isoformat(),
+            end_date=end.isoformat(timespec="milliseconds"),
             filename=f"cves-{day_to_process.strftime('%Y%m%d')}",
             filter_mode=FilterMode.MOD_DATE,
         )
-        result = download_bundle(
-            day_to_process.strftime("%Y-%m-%dT00:00:00"),
-            day_to_process.strftime("%Y-%m-%dT23:59:59"),
-            config=cfg,
-        )
+        result = download_bundle(start, end, config=cfg)
+        if not result.get("expected_ids"):
+            raise ValueError("Daily export has no NVD IDs")
         logging.info("finished downloading bundle for %s", dstr)
     except Exception as e:
         print("<details><summary>", file=summary_file)
@@ -152,11 +109,7 @@ def fetch(*, create_only=False):
     print("::endgroup::")
 
     try:
-        if create_only:
-            count = publish_missing_export(boto_client, bucket_name, s3_prefix, result["path"])
-            print(f"Published {count} bundles to {s3_prefix}/", file=summary_file)
-            return 0
-        return upload(result["path"], s3_prefix, result)
+        return upload(result["path"], s3_prefix, result, create_only=create_only or skip_existing)
     finally:
         celery_process.kill()
 
@@ -183,6 +136,7 @@ if __name__ == "__main__":
         help="Day to process (YYYY-MM-DD). Defaults to yesterday.",
     )
 
+    fetch_parser.add_argument("--skip-existing", action="store_true", help="Only fill an unpublished date")
     fetch_parser.add_argument("--create-only", action="store_true", help="Publish a missing export without replacing objects")
 
     upload_parser = subparsers.add_parser(
@@ -209,7 +163,7 @@ if __name__ == "__main__":
     if args.command == "fetch":
         if args.day:
             os.environ["DAY_TO_PROCESS"] = args.day
-        raise SystemExit(fetch(create_only=args.create_only))
+        raise SystemExit(fetch(create_only=args.create_only, skip_existing=args.skip_existing))
 
     elif args.command == "upload":
         raise SystemExit(upload(args.directory, args.s3_prefix, parse_meta(args.directory)))
