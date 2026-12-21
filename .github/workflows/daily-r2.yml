@@ -17,6 +17,7 @@ on:
           type: boolean
 
     schedule:
+      - cron: "30 12 * * *"  # Retry missing manifests before the 14:00 UTC Vulmatch import.
       - cron: "5 11 * * *"  # 11:05 everyday. GitHub actions run at UTC, but NVD work to West Coast USA time. Thus, ensures update is carried out after US day ends.
 
 concurrency:
@@ -81,6 +82,20 @@ jobs:
                 fi
 
                 source cve2stix_helper-venv/bin/activate
+
+                if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+                    # Use a separate process per date so one failure cannot block later days.
+                    status=0
+                    today=$(date -u +%F)
+                    for offset in {1..7}; do
+                        day=$(date -u -d "$today - $offset days" +%F)
+                        if ! timeout -k 30s 160m python daily_uploader.py fetch --day "$day" --skip-existing; then
+                            echo "::error::Failed to publish CVEs for $day"
+                            status=1
+                        fi
+                    done
+                    exit "$status"
+                fi
 
                 args=()
                 if [[ "$CREATE_ONLY" == true ]]; then
