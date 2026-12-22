@@ -4,8 +4,7 @@ Main driver logic for cve2stix
 
 import dataclasses
 import sys
-import pytz
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 from cve2stix.chunked_store import ChunkedFileSystemStore
 
 from .config import Config
@@ -36,26 +35,22 @@ def fetch_data(start, end, config: Config):
 
 def _parse_date(d: str | datetime | date):
     if isinstance(d, str):
-        d = pytz.utc.localize(datetime.strptime(d, "%Y-%m-%dT%H:%M:%S"))
-    elif isinstance(d, datetime):
-        d = d.replace(tzinfo=d.tzinfo or pytz.utc)
-    elif isinstance(d, date):
-        d = datetime(d.year, d.month, d.day, tzinfo=pytz.utc)
-    return d
+        d = datetime.fromisoformat(d)
+    if isinstance(d, datetime):
+        if d.tzinfo is None:
+            return d.replace(tzinfo=timezone.utc)
+        return d.astimezone(timezone.utc)
+    if isinstance(d, date):
+        return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+    raise ValueError(f"Expected a date or timestamp, got {d!r}")
 
 
 def main(c_start_date=None, c_end_date=None, filename=None, config=Config()):
+    current_date = _parse_date(config.start_date if c_start_date is None else c_start_date)
+    end_date_ = _parse_date(config.end_date if c_end_date is None else c_end_date)
 
     clean_filesystem(config.file_system)
     params = []
-    current_date = _parse_date(config.start_date)
-    if c_start_date:
-        current_date = _parse_date(c_start_date)
-
-    end_date_ = _parse_date(config.end_date)
-    if c_end_date:
-        end_date_ = _parse_date(c_end_date)
-
     while current_date < end_date_:
         start_date = current_date
         end_date = current_date + timedelta(days=120)

@@ -90,7 +90,7 @@ def fetch(*, create_only=False, skip_existing=False):
             filename=f"cves-{day_to_process.strftime('%Y%m%d')}",
             filter_mode=FilterMode.MOD_DATE,
         )
-        result = download_bundle(start, end, config=cfg)
+        result = download_bundle(config=cfg)
         if not result.get("expected_ids"):
             raise ValueError("Daily export has no NVD IDs")
         logging.info("finished downloading bundle for %s", dstr)
