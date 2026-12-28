@@ -1,3 +1,5 @@
+from functools import lru_cache
+from arango_cve_processor.tools.cpe_db import SwidTitleDB
 from stix2 import Software, Relationship, Indicator, Grouping
 
 from cve2stix.utils import fetch_url
@@ -26,6 +28,38 @@ def get_matches_for_cve(cve_id):
     return criteria_data
 
 
+@lru_cache(maxsize=4096)
+def _fetch_missing_swid(db, swid):
+    # A full date-range refresh on each miss can itself take hundreds of
+    # requests. Query only the missing ID and remember empty results per worker.
+    try:
+        return db.get_swid_from_api(swid) is not None
+    except ValueError as exc:
+        # Processor 1.4.17+ detects NVD's totalResults=1, products=[] response.
+        if not str(exc).startswith("NVD pagination stalled"):
+            raise
+        return False
+
+
+def _resolved_matches(match_data, cve_id):
+    if not match_data.get("matches"):
+        return match_data
+    db = SwidTitleDB.get_db()
+    resolved = []
+    for match in match_data["matches"]:
+        swid = match["cpeNameId"]
+        if db._lookup(swid) or _fetch_missing_swid(db, swid):
+            resolved.append(match)
+        else:
+            logging.warning(
+                "Unresolved SWID %s (%s) for %s, criterion %s",
+                swid, match["cpeName"], cve_id, match_data["matchCriteriaId"],
+            )
+    # Keep the criterion even when no software is available. The processor
+    # already represents empty criteria with its null software reference.
+    return {**match_data, "matches": resolved}
+
+
 def parse_cpe_matches(
     indicator: Indicator,
 ) -> tuple[list[Grouping], list[Software], list[Relationship]]:
@@ -38,8 +72,9 @@ def parse_cpe_matches(
     deprecations = []
 
     for match_data in get_matches_for_cve(cve_id=indicator.name):
+        resolved = _resolved_matches(match_data, indicator.name)
         try:
-            objects = parse_objects_for_criteria(match_data)
+            objects = parse_objects_for_criteria(resolved)
         except ValueError as exc:
             # NVD's CVE match feed can reference a SWID that its CPE dictionary and
             # CPE API do not contain. That is one broken match criterion, not a reason
@@ -56,5 +91,6 @@ def parse_cpe_matches(
         softwares.update({obj["id"]: obj for obj in objects[1:]})
         groupings.append(objects[0])
         relationships.extend(relate_indicator(objects[0], indicator))
+    if softwares:
         deprecations.extend(parse_deprecations(softwares.values(), add_arango_props=False))
     return groupings, list(softwares.values()), relationships, deprecations
