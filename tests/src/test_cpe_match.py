@@ -141,7 +141,11 @@ def indicator_with_cpes():
     )
 
 
-def test_stalled_swid_keeps_siblings_and_avoids_repeated_queries(tmp_path, caplog):
+def test_stalled_swid_survives_bundle_export(tmp_path, indicator_with_cpes, caplog):
+    from arango_cve_processor.tools.cpe_db import SwidTitleDB
+    from cve2stix.chunked_store import ChunkedFileSystemStore
+    from cve2stix.config import Config
+    from cve2stix.stix_store import store_cve_in_bundle
     import json
     import zipfile
     from unittest.mock import Mock
@@ -150,11 +154,18 @@ def test_stalled_swid_keeps_siblings_and_avoids_repeated_queries(tmp_path, caplo
               "cpeName": "cpe:2.3:a:monocms:monocms:2.1:-:*:*:*:*:*:*"}
     good = {"cpeNameId": "35AA69BC-792A-4056-873F-157682DDE10E",
             "cpeName": "cpe:2.3:a:monocms:monocms:2.0:-:*:*:*:*:*:*"}
-    criterion = {"matchCriteriaId": "criterion", "matches": [broken, good]}
+    criterion = {
+        "matchCriteriaId": "5FE9E741-9FA1-408C-88FC-572D6E9ABC9D",
+        "criteria": "cpe:2.3:a:monocms:monocms:*:*:*:*:*:*:*:*",
+        "matches": [broken, good],
+        "status": "Active",
+        "created": "2026-12-24T18:00:00.000",
+        "lastModified": "2026-12-24T18:01:00.000",
+    }
     archive = tmp_path / "dictionary.zip"
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr("chunk.json", json.dumps({"products": []}))
-    db = cpe_match.SwidTitleDB(archive)
+    db = SwidTitleDB(archive)
 
     def response(products):
         return Mock(status_code=200, json=lambda: {
@@ -163,18 +174,35 @@ def test_stalled_swid_keeps_siblings_and_avoids_repeated_queries(tmp_path, caplo
         })
 
     with (
-        patch.object(cpe_match.SwidTitleDB, "_class_db", db),
+        patch.object(SwidTitleDB, "_class_db", db),
+        patch.object(cpe_match, "get_matches_for_cve", return_value=[criterion]),
         patch("requests.Session.get", side_effect=[
             response([]),
-            response([{"cpe": {**good, "titles": [{"lang": "en", "title": "MonoCMS"}]}}]),
+            response([{"cpe": {
+                **good, "titles": [{"lang": "en", "title": "MonoCMS"}],
+                "created": criterion["created"], "lastModified": criterion["lastModified"],
+            }}]),
         ]) as get,
     ):
         for _ in range(2):
-            resolved = cpe_match._resolved_matches(criterion, "CVE-2024-10927")
-            assert resolved["matches"] == [good]
-        assert db.lookup(good["cpeNameId"])["title"] == "MonoCMS"
+            groups, software, links, deprecated = cpe_match.parse_cpe_matches(indicator_with_cpes)
+            assert len(links) == 1 and links[0]["target_ref"] == groups[0]["id"]
+            assert deprecated == []
         assert get.call_count == 2
     assert criterion["matches"] == [broken, good]
     assert broken["cpeNameId"] in caplog.text
-    assert "CVE-2024-10927" in caplog.text
-    cpe_match._fetch_missing_swid.cache_clear()
+
+    store = ChunkedFileSystemStore(tmp_path)
+    store.add_all(groups + software + links)
+    store.end_chunk()
+    cfg = Config()
+    result = store_cve_in_bundle(tmp_path, ChunkedFileSystemStore.from_dir(tmp_path), "daily", cfg)
+    bundle = json.loads((tmp_path / "daily" / result["bundles"][0]).read_bytes())
+    by_swid = {o["swid"]: o for o in bundle["objects"] if o["type"] == "software"}
+    pending, known = by_swid[broken["cpeNameId"]], by_swid[good["cpeNameId"]]
+    assert pending["x_nvd_match_only"] is True
+    assert pending["cpe"] == broken["cpeName"]
+    assert "x_nvd_match_only" not in known
+    assert known["name"] == "MonoCMS"
+    group = next(o for o in bundle["objects"] if o["type"] == "grouping")
+    assert group["object_refs"] == [pending["id"], known["id"]]
