@@ -139,3 +139,42 @@ def indicator_with_cpes():
             },
         }
     )
+
+
+def test_stalled_swid_keeps_siblings_and_avoids_repeated_queries(tmp_path, caplog):
+    import json
+    import zipfile
+    from unittest.mock import Mock
+
+    broken = {"cpeNameId": "B3AA3CF5-061E-4DB1-9809-073BD9A6900C",
+              "cpeName": "cpe:2.3:a:monocms:monocms:2.1:-:*:*:*:*:*:*"}
+    good = {"cpeNameId": "35AA69BC-792A-4056-873F-157682DDE10E",
+            "cpeName": "cpe:2.3:a:monocms:monocms:2.0:-:*:*:*:*:*:*"}
+    criterion = {"matchCriteriaId": "criterion", "matches": [broken, good]}
+    archive = tmp_path / "dictionary.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("chunk.json", json.dumps({"products": []}))
+    db = cpe_match.SwidTitleDB(archive)
+
+    def response(products):
+        return Mock(status_code=200, json=lambda: {
+            "totalResults": 1, "startIndex": 0, "resultsPerPage": len(products),
+            "products": products,
+        })
+
+    with (
+        patch.object(cpe_match.SwidTitleDB, "_class_db", db),
+        patch("requests.Session.get", side_effect=[
+            response([]),
+            response([{"cpe": {**good, "titles": [{"lang": "en", "title": "MonoCMS"}]}}]),
+        ]) as get,
+    ):
+        for _ in range(2):
+            resolved = cpe_match._resolved_matches(criterion, "CVE-2024-10927")
+            assert resolved["matches"] == [good]
+        assert db.lookup(good["cpeNameId"])["title"] == "MonoCMS"
+        assert get.call_count == 2
+    assert criterion["matches"] == [broken, good]
+    assert broken["cpeNameId"] in caplog.text
+    assert "CVE-2024-10927" in caplog.text
+    cpe_match._fetch_missing_swid.cache_clear()
